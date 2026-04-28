@@ -1,0 +1,15 @@
+:root{
+  /* Figma设定的尺寸与间距变量，可按需扩展 */
+  --radius-lg: 16px;
+  --radius-md: 12px;
+  --space-lg: 20px;
+  --space-md: 12px;
+  --card-overlay: rgba(255,255,255,0.02);
+  --card-stroke: rgba(255,255,255,0.04);
+}
+
+/* 标题左侧图标（如🏆）与文案对齐 */
+.title .icon{font-size:18px;}
+
+/* 大屏专用容器，保持统一的网格间距 */
+.dashboard-grid{ display:grid; grid-template-rows: auto auto auto; gap: var(--space-lg); }

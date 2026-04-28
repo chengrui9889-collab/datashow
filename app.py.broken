@@ -1,0 +1,426 @@
+"""
+Flask主应用
+实现RESTful API接口，支持前后端分离架构
+"""
+import os
+import json
+from datetime import datetime, date, timedelta
+from pathlib import Path
+from flask import Flask, request, jsonify, send_from_directory, redirect, session, Response
+from functools import wraps
+from sqlalchemy import and_
+from flask_cors import CORS
+from werkzeug.utils import secure_filename
+from werkzeug.security import generate_password_hash, check_password_hash
+import pandas as pd
+from models import db, Group, Person, WorkRecord, User, AttendanceReport, LossRecord, OrderItem, AuditLog, EmailContact
+import secrets
+import string
+from config import Config
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
+app = Flask(__name__)
+app.config.from_object(Config)
+
+# 项目根目录
+BASE_DIR = Path(__file__).resolve().parent
+
+# 启用CORS支持前后端分离
+# 允许凭据并支持外部网络访问
+# 生产环境下应配置具体的允许来源，避免安全风险
+CORS(
+    app,
+    resources={
+        r"/api/*": {
+            "origins": "*",  # 允许所有来源,生产环境建议配置具体域名
+            "supports_credentials": True,
+            "allow_headers": ["Content-Type", "Authorization"],
+            "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+        }
+    },
+    supports_credentials=True,
+)
+
+# Session配置 - 支持外部网络访问
+# 生产环境建议启用HTTPS并设置SESSION_COOKIE_SECURE=True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'  # 允许跨站Cookie传递
+app.config['SESSION_COOKIE_HTTPONLY'] = True  # 防止XSS攻击
+app.config['SESSION_COOKIE_SECURE'] = False  # HTTP环境设为False,HTTPS环境应设为True
+app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(days=7)  # Session有效期7天
+
+# 初始化数据库
+db.init_app(app)
+
+# 确保上传目录存在
+UPLOAD_FOLDER = Path(app.config['UPLOAD_FOLDER'])
+UPLOAD_FOLDER.mkdir(exist_ok=True)
+(UPLOAD_FOLDER / 'avatars').mkdir(exist_ok=True)
+(UPLOAD_FOLDER / 'group_avatars').mkdir(exist_ok=True)
+
+
+def allowed_file(filename):
+    """检查文件扩展名是否允许"""
+    return '.' in filename and \
+           filename.rsplit('.', 1)[1].lower() in app.config['ALLOWED_EXTENSIONS']
+
+
+def save_uploaded_file(file, subfolder='avatars'):
+    if not file or not (file.filename or '').strip():
+        return None
+    orig = file.filename
+    ext = Path(orig).suffix.lower()
+    ext_no_dot = ext[1:] if ext.startswith('.') else ext
+    if ext_no_dot not in app.config['ALLOWED_EXTENSIONS']:
+        return None
+    timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
+    random_part = secrets.token_hex(4)
+    filename = f"{timestamp}_{random_part}{ext}"
+    filepath = UPLOAD_FOLDER / subfolder / filename
+    file.save(str(filepath))
+    return f"uploads/{subfolder}/{filename}"
+
+def log_action(module, action, detail=''):
+    u = get_session_user()
+    name = (u.get('username') if u else 'anonymous') if u else 'anonymous'
+    try:
+        db.session.add(AuditLog(user_name=name, action=action, module=module, detail=detail))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+def effective_school():
+    return (current_school() or (app.config.get('DEFAULT_SCHOOL') or '').strip())
+
+def parse_date_flexible(v):
+    if v is None:
+        return None
+    if isinstance(v, date):
+        return v
+    if isinstance(v, datetime):
+        return v.date()
+    try:
+        ts = pd.to_datetime(v, errors='coerce')
+        if getattr(pd, 'isna')(ts):
+            if isinstance(v, str):
+                s = v.strip()
+                if not s:
+                    return None
+                s2 = s.replace('/', '-').replace('.', '-')
+                ts2 = pd.to_datetime(s2, errors='coerce')
+                if getattr(pd, 'isna')(ts2):
+                    return None
+                return ts2.date()
+            return None
+        return ts.date()
+    except Exception:
+        return None
+
+
+def get_session_user():
+    """获取当前会话用户字典"""
+    user = session.get('user')
+    if isinstance(user, dict):
+        return user
+    if isinstance(user, str) and user:  # 旧版本仅存username，视为admin
+        return {'username': user, 'role': 'admin', 'school': ''}
+    return None
+
+
+def is_admin():
+    u = get_session_user()
+    return bool(u and u.get('role') == 'admin')
+
+
+def current_school():
+    u = get_session_user()
+    return (u.get('school') or '').strip() if u else ''
+
+
+def login_required(f):
+    """登录校验装饰器：未登录返回401"""
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if not get_session_user():
+            return jsonify({'success': False, 'message': '未登录或权限不足'}), 401
+        return f(*args, **kwargs)
+    return wrapper
+
+
+def admin_required(f):
+    """管理员校验装饰器：需admin角色"""
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        u = get_session_user()
+        if not u or u.get('role') != 'admin':
+            return jsonify({'success': False, 'message': '仅管理员可操作'}), 401
+        return f(*args, **kwargs)
+    return wrapper
+
+
+# ==================== 认证相关 API ====================
+
+@app.route('/api/auth/login', methods=['POST'])
+def auth_login():
+    """登录，支持管理员与普通用户"""
+    try:
+        data = request.get_json() if request.is_json else request.form.to_dict()
+        username = (data.get('username') or '').strip()
+        password = (data.get('password') or '').strip()
+        if not username or not password:
+            return jsonify({'success': False, 'message': '用户名或密码不能为空'}), 400
+
+        # 管理员账户（来自配置）
+        if username == app.config.get('ADMIN_USERNAME') and password == app.config.get('ADMIN_PASSWORD'):
+            session['user'] = {
+                'username': username,
+                'role': 'admin',
+                'name': '管理员',
+                'school': ''
+            }
+            return jsonify({'success': True, 'message': '登录成功', 'data': session['user']})
+
+        # 普通用户账户（数据库）
+        user = User.query.filter_by(username=username).first()
+        if not user:
+            return jsonify({'success': False, 'message': '用户名或密码错误'}), 401
+        # 当密码哈希为空时视为禁用账户
+        if not user.password_hash:
+            return jsonify({'success': False, 'message': '账户已禁用，请联系管理员'}), 403
+        if not check_password_hash(user.password_hash, password):
+            return jsonify({'success': False, 'message': '用户名或密码错误'}), 401
+
+        session['user'] = {
+            'username': user.username,
+            'role': 'user',
+            'name': user.name or '',
+            'school': user.school or '',
+            'onsite_leader': user.onsite_leader or ''
+        }
+        return jsonify({'success': True, 'message': '登录成功', 'data': session['user']})
+    except Exception as e:
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+ 
+ 
+ 
+@app.route('/api/auth/logout', methods=['POST'])
+def auth_logout():
+    """注销登录，清除会话"""
+    session.clear()
+    return jsonify({'success': True, 'message': '已退出登录'})
+
+
+@app.route('/api/auth/me', methods=['GET'])
+def auth_me():
+    """获取当前登录用户信息"""
+    u = get_session_user()
+    if not u:
+        return jsonify({'success': False, 'message': '未登录'}), 401
+    return jsonify({'success': True, 'data': u})
+
+
+# ==================== 小组信息管理 API ====================
+
+@app.route('/api/groups', methods=['GET'])
+def get_groups():
+    """获取所有小组列表"""
+    try:
+        # 若登录为普通用户，则仅返回其学校的小组
+        if get_session_user() and not is_admin():
+            groups = Group.query.filter(Group.school == current_school()).order_by(Group.id).all()
+        else:
+            groups = Group.query.order_by(Group.id).all()
+        return jsonify({
+            'success': True,
+            'data': [g.to_dict() for g in groups],
+            'total': len(groups)
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@app.route('/api/groups/<int:group_id>', methods=['GET'])
+def get_group(group_id):
+    """获取单个小组信息"""
+    try:
+        group = Group.query.get_or_404(group_id)
+        # 登录普通用户仅能查看本校小组详情
+        if get_session_user() and not is_admin():
+            if (group.school or '') != current_school():
+                return jsonify({'success': False, 'message': '无权访问其他学校数据'}), 403
+        return jsonify({'success': True, 'data': group.to_dict()})
+    except Exception as e:
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@app.route('/api/groups', methods=['POST'])
+@login_required
+def create_group():
+    """创建新小组"""
+    try:
+        # 支持FormData和JSON两种格式
+        if request.is_json:
+            data = request.get_json()
+        else:
+            data = request.form.to_dict()
+        
+        name = data.get('name', '').strip()
+        
+        if not name:
+            return jsonify({'success': False, 'message': '小组名称不能为空'}), 400
+        
+        # 检查名称是否已存在
+        if Group.query.filter_by(name=name).first():
+            return jsonify({'success': False, 'message': '小组名称已存在'}), 400
+        
+        group = Group(
+            name=name,
+            slogan=data.get('slogan', '').strip(),
+            school=(data.get('school') or '').strip()
+        )
+
+        # 普通用户创建强制归属当前学校
+        if not is_admin():
+            group.school = current_school()
+        
+        # 处理头像上传
+        if 'avatar' in request.files:
+            avatar_file = request.files['avatar']
+            avatar_path = save_uploaded_file(avatar_file, 'group_avatars')
+            if avatar_path:
+                group.avatar = avatar_path
+        
+        db.session.add(group)
+        db.session.commit()
+        
+        return jsonify({'success': True, 'data': group.to_dict(), 'message': '创建成功'}), 201
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@app.route('/api/groups/<int:group_id>', methods=['PUT'])
+@login_required
+def update_group(group_id):
+    """更新小组信息"""
+    try:
+        group = Group.query.get_or_404(group_id)
+
+        # 普通用户仅能修改本校小组
+        if not is_admin() and (group.school or '') != current_school():
+            return jsonify({'success': False, 'message': '无权修改其他学校数据'}), 403
+        
+        # 支持FormData和JSON两种格式
+        if request.is_json:
+            data = request.get_json()
+        else:
+            data = request.form.to_dict()
+        
+        # 更新名称
+        if 'name' in data:
+            new_name = data['name'].strip()
+            if new_name and new_name != group.name:
+                if Group.query.filter_by(name=new_name).first():
+                    return jsonify({'success': False, 'message': '小组名称已存在'}), 400
+                group.name = new_name
+        
+        # 更新口号
+        if 'slogan' in data:
+            group.slogan = data['slogan'].strip()
+        # 更新学校：普通用户无权修改学校归属
+        if 'school' in data:
+            if is_admin():
+                group.school = (data.get('school') or '').strip()
+        
+        # 处理头像上传
+        if 'avatar' in request.files:
+            avatar_file = request.files['avatar']
+            avatar_path = save_uploaded_file(avatar_file, 'group_avatars')
+            if avatar_path:
+                # 删除旧头像
+                if group.avatar:
+                    old_path = Path(group.avatar)
+                    if old_path.exists():
+                        old_path.unlink()
+                group.avatar = avatar_path
+        
+        db.session.commit()
+        return jsonify({'success': True, 'data': group.to_dict(), 'message': '更新成功'})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@app.route('/api/groups/<int:group_id>', methods=['DELETE'])
+@login_required
+def delete_group(group_id):
+    """删除小组"""
+    try:
+        group = Group.query.get_or_404(group_id)
+        
+        # 删除关联的头像文件
+        if group.avatar:
+            avatar_path = Path(group.avatar)
+            if avatar_path.exists():
+                avatar_path.unlink()
+        
+        db.session.delete(group)
+        db.session.commit()
+        
+        return jsonify({'success': True, 'message': '删除成功'})
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+# ==================== 数据库初始化 ====================
+def init_db():
+    """初始化数据库表结构"""
+    with app.app_context():
+        db.create_all()
+        print("✓ 数据库表结构初始化完成")
+
+
+# ==================== 静态文件服务 ====================
+@app.route('/')
+def index_redirect():
+    """根路径重定向到登录页"""
+    return redirect('/login.html')
+
+@app.route('/login.html')
+def login_page():
+    """提供登录页面"""
+    return send_from_directory(BASE_DIR, 'login.html')
+
+@app.route('/index.html')
+def index_page():
+    """提供管理界面"""
+    return send_from_directory(BASE_DIR, 'index.html')
+
+@app.route('/screen1.html')
+def screen1_page():
+    """提供 screen1.html 页面"""
+    return send_from_directory(BASE_DIR, 'screen1.html')
+
+@app.route('/email.html')
+def email_page():
+    """提供 email.html 页面"""
+    return send_from_directory(BASE_DIR, 'email.html')
+
+@app.route('/uploads/<path:filename>')
+def uploaded_file(filename):
+    """提供上传文件访问"""
+    return send_from_directory(UPLOAD_FOLDER, filename)
+
+@app.route('/assets/<path:filename>')
+def assets(filename):
+    """提供静态资源访问"""
+    return send_from_directory(BASE_DIR / 'assets', filename)
+
+
+if __name__ == '__main__':
+    init_db()
+    # 增加请求体大小限制，防止413错误
+    app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024  # 10MB
+    app.run(debug=True, host='0.0.0.0', port=1111)

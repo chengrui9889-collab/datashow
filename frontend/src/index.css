@@ -1,0 +1,4 @@
+/* 重置为全屏应用布局，移除模板限制样式 */
+html, body, #root { height: 100%; width: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+/* 链接与按钮保持默认，由主题文件控制 */

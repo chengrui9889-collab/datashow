@@ -1,0 +1,1372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>数据管理系统</title>
+    <script src="assets/auth-check.js"></script>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/admin.css">
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+    <script>
+        (function(){
+            function add(src, cb){ var s=document.createElement('script'); s.src=src; s.onload=cb; s.onerror=function(){ cb&&cb(false); }; document.head.appendChild(s); }
+            function showFail(msg){ var d=document.createElement('div'); d.style.cssText='position:fixed;left:0;right:0;top:0;padding:12px;background:#ffefe0;color:#8a2a0a;z-index:9999;text-align:center;font-size:14px;border-bottom:1px solid #f4c7a1'; d.textContent=msg; document.body.appendChild(d); var app=document.getElementById('app'); if(app) app.removeAttribute('v-cloak'); }
+            setTimeout(function(){
+                var needVue = !window.Vue;
+                var needAxios = !window.axios;
+                var tried = 0;
+                function done(){ if(!window.Vue || !window.axios){ showFail('前端库加载失败，请检查网络或稍后重试'); } }
+                if(needVue){ tried++; add('https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.prod.js', function(){ tried--; if(tried===0) done(); }); }
+                if(needAxios){ tried++; add('https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js', function(){ tried--; if(tried===0) done(); }); }
+                if(!needVue && !needAxios) return;
+                setTimeout(done, 1200);
+            }, 0);
+        })();
+    </script>
+</head>
+<body>
+    <div id="app" v-cloak>
+        <div class="admin-container">
+            <header class="admin-header">
+                <h1>数据管理系统</h1>
+                <nav class="admin-nav">
+                    <div class="admin-nav-left">
+                        <template v-if="authLoaded">
+                            <button 
+                                v-for="tab in tabs" 
+                                :key="tab.key"
+                                :class="['nav-btn', { active: currentTab === tab.key }]"
+                                @click="currentTab = tab.key">
+                                {{ tab.label }}
+                            </button>
+                        </template>
+                        <span v-else class="nav-loading">权限加载中…</span>
+                    </div>
+                </nav>
+                <div class="admin-actions">
+                    <a href="email.html" class="btn btn-secondary" target="_blank">打开邮件发送页面</a>
+                    <div v-if="currentUser" class="account-menu">
+                        <button class="btn btn-secondary" @click="toggleAccountMenu">{{ currentUser.username }}</button>
+                        <div class="account-dropdown" v-show="showAccountMenu">
+                            <button class="btn btn-secondary" @click="showSelfReset = true; showAccountMenu = false">修改密码</button>
+                            <button class="btn btn-secondary" @click="logout">退出登录</button>
+                        </div>
+                    </div>
+                </div>
+                <!-- 已取消写入大屏示例数据按钮：大屏将自动从后端加载统计数据 -->
+            </header>
+
+            <main class="admin-main">
+                <!-- 消息提示 -->
+                <div v-if="message.text" :class="['message', message.type]">
+                    {{ message.text }}
+                    <button @click="message.text = ''" class="close-btn">×</button>
+                </div>
+
+                <!-- 作业数据管理 -->
+                <section v-show="currentTab === 'work'" class="admin-section">
+                    <div class="section-header">
+                        <h2>作业数据管理</h2>
+                        <div class="section-actions">
+                            <button @click="showWorkForm = true; editingWork = null" class="btn btn-primary">添加记录</button>
+                            <button @click="openOnlineTable" class="btn btn-success">在线表格</button>
+                            <button @click="showImportDialog = true" class="btn btn-secondary">批量导入</button>
+                            <button 
+                                v-if="selectedWorks.length > 0" 
+                                @click="batchDeleteWorks" 
+                                class="btn btn-danger">
+                                批量删除 ({{ selectedWorks.length }})
+                            </button>
+                            <!-- 普通用户大屏入口 -->
+                            <button 
+                                v-if="currentUser && currentUser.role !== 'admin'" 
+                                @click="openDashboard" 
+                                class="btn btn-primary">
+                                打开数据展示大屏
+                            </button>
+                            <!-- 管理员学校切换与大屏入口，放在具体模块的操作区 -->
+                            <div v-if="currentUser && currentUser.role === 'admin'" class="nav-actions">
+                                <label for="schoolSelectWork">学校</label>
+                                <select id="schoolSelectWork" v-model="selectedSchool" class="school-select">
+                                    <option value="">请选择学校</option>
+                                    <option v-for="s in schoolOptions" :key="s" :value="s">{{ s }}</option>
+                                </select>
+                                <button @click="openDashboard" :disabled="!selectedSchool" class="btn btn-primary">打开数据展示大屏</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 筛选栏 -->
+                    <div class="filter-bar">
+                        <select v-model="workFilters.school" class="filter-input" v-if="currentUser && currentUser.role === 'admin'">
+                            <option value="">全部学校</option>
+                            <option v-for="s in schoolOptions" :key="s" :value="s">{{ s }}</option>
+                        </select>
+                        <select v-model="workFilters.group_id" class="filter-input">
+                            <option value="">全部小组</option>
+                            <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+                        </select>
+                        <input 
+                            v-model="workFilters.person_name" 
+                            type="text" 
+                            placeholder="姓名" 
+                            class="filter-input">
+                        <input 
+                            v-model="workFilters.start_date" 
+                            type="date" 
+                            :class="['filter-input', { 'has-value': workFilters.start_date }]">
+                        <input 
+                            v-model="workFilters.end_date" 
+                            type="date" 
+                            :class="['filter-input', { 'has-value': workFilters.end_date }]">
+                        <button @click="loadWorkRecords" class="btn btn-secondary">筛选</button>
+                        <button @click="resetWorkFilters" class="btn btn-link">重置</button>
+                    </div>
+
+                    <!-- 数据表格 -->
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th><input type="checkbox" @change="toggleAllWorks" v-model="selectAllWorks"></th>
+                                    <th>ID</th>
+                                    <th>日期</th>
+                                    <th>姓名</th>
+                                    <th>小组</th>
+                                    <th>学校</th>
+                                    <th>项目</th>
+                                    <th>角色</th>
+                                    <th>目标量</th>
+                                    <th>实际量</th>
+                                    <th>时长</th>
+                                    <th>积分</th>
+                                    <th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="record in workRecords" :key="record.id">
+                                    <td><input type="checkbox" :value="record.id" v-model="selectedWorks"></td>
+                                    <td>{{ record.id }}</td>
+                                    <td>{{ record.date }}</td>
+                                    <td>{{ record.person_name }}</td>
+                                    <td>{{ record.group_name }}</td>
+                                    <td>{{ record.person_school }}</td>
+                                    <td>{{ record.project }}</td>
+                                    <td>{{ record.role }}</td>
+                                    <td>{{ record.target_amount }}</td>
+                                    <td>{{ Number(record.actual_amount || 0).toFixed(2) }}</td>
+                                    <td>{{ Number(record.work_duration || 0).toFixed(2) }}h</td>
+                                    <td>{{ record.points }}</td>
+                                    <td>
+                                        <button @click="editWork(record)" class="btn btn-sm btn-primary">编辑</button>
+                                        <button @click="deleteWork(record.id)" class="btn btn-sm btn-danger">删除</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- 分页 -->
+                    <div class="pagination" v-if="workPagination.pages > 1">
+                        <button 
+                            @click="workPagination.page--; loadWorkRecords()" 
+                            :disabled="workPagination.page === 1"
+                            class="btn btn-sm">上一页</button>
+                        <span>第 {{ workPagination.page }} / {{ workPagination.pages }} 页</span>
+                        <button 
+                            @click="workPagination.page++; loadWorkRecords()" 
+                            :disabled="workPagination.page >= workPagination.pages"
+                            class="btn btn-sm">下一页</button>
+                    </div>
+                </section>
+
+                <!-- 出勤报备 -->
+                <section v-show="currentTab === 'attendance'" class="admin-section">
+                    <div class="section-header">
+                        <h2>出勤报备</h2>
+                        <div class="section-actions">
+                            <button @click="showAttendanceForm = true; editingAttendance = null" class="btn btn-primary">新增报备</button>
+                            <button @click="showAttendanceImport = true" class="btn btn-secondary">批量上传</button>
+                            <button @click="exportAttendance" class="btn btn-secondary">导出Excel</button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <input v-model="attendanceFilters.start_date" type="date" :class="['filter-input', { 'has-value': attendanceFilters.start_date }]">
+                        <input v-model="attendanceFilters.end_date" type="date" :class="['filter-input', { 'has-value': attendanceFilters.end_date }]">
+                        <select v-if="currentUser && currentUser.role === 'admin'" v-model="attendanceFilters.school" class="filter-input">
+                            <option value="">全部学校</option>
+                            <option v-for="s in schoolOptions" :key="s" :value="s">{{ s }}</option>
+                        </select>
+                        <button @click="loadAttendance" class="btn btn-secondary">筛选</button>
+                        <button @click="resetAttendanceFilters" class="btn btn-link">重置</button>
+                    </div>
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>日期</th><th>学校</th><th>应到</th><th>实到</th><th>迟到</th><th>旷工</th><th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="r in attendance" :key="r.id">
+                                    <td>{{ r.date }}</td><td>{{ r.school }}</td><td>{{ r.should_count }}</td><td>{{ r.actual_count }}</td><td>{{ r.late_count || 0 }}</td><td>{{ r.absent_count || 0 }}</td>
+                                    <td>
+                                        <button @click="editAttendance(r)" class="btn btn-sm btn-primary">编辑</button>
+                                        <button @click="deleteAttendance(r.id)" class="btn btn-sm btn-danger">删除</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+
+                <!-- 损耗统计 -->
+                <section v-show="currentTab === 'loss'" class="admin-section">
+                    <div class="section-header">
+                        <h2>损耗统计</h2>
+                        <div class="section-actions">
+                            <button @click="showLossForm = true; editingLoss = null" class="btn btn-primary">新增记录</button>
+                            <button @click="openLossOnlineTable" class="btn btn-success">在线表格</button>
+                            <button @click="showLossImport = true" class="btn btn-secondary">批量上传</button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <select v-model="lossFilters.school" class="filter-input" v-if="currentUser && currentUser.role === 'admin'">
+                            <option value="">全部学校</option>
+                            <option v-for="s in schoolOptions" :key="s" :value="s">{{ s }}</option>
+                        </select>
+                        <input v-model="lossFilters.start_date" type="date" :class="['filter-input', { 'has-value': lossFilters.start_date }]">
+                        <input v-model="lossFilters.end_date" type="date" :class="['filter-input', { 'has-value': lossFilters.end_date }]">
+                        <select v-model="lossFilters.person_name" class="filter-input">
+                            <option value="">全体</option>
+                            <option v-for="p in personOptions" :key="p.id" :value="p.name">{{ p.name }}</option>
+                        </select>
+                        <select v-model="lossFilters.type" class="filter-input">
+                            <option value="">全部类型</option>
+                            <option v-for="t in lossTypes" :key="t" :value="t">{{ t }}</option>
+                        </select>
+                        <button @click="loadLoss" class="btn btn-secondary">筛选</button>
+                        <button @click="resetLossFilters" class="btn btn-link">重置</button>
+                        <button @click="loadLossStats" class="btn btn-secondary">统计</button>
+                    </div>
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>日期</th><th>学校</th><th>姓名</th><th>类型</th><th>人天</th><th>说明</th><th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="r in loss" :key="r.id">
+                                    <td>{{ r.date }}</td><td>{{ r.school }}</td><td>{{ r.person_name }}</td><td>{{ r.type }}</td><td>{{ Number(r.person_days).toFixed(2) }}</td><td>{{ r.detail }}</td>
+                                    <td>
+                                        <button @click="editLoss(r)" class="btn btn-sm btn-primary">编辑</button>
+                                        <button @click="deleteLoss(r.id)" class="btn btn-sm btn-danger">删除</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <!-- 分页 -->
+                    <div class="pagination" v-if="lossPagination.pages > 1">
+                        <button 
+                            @click="lossPagination.page--; loadLoss()" 
+                            :disabled="lossPagination.page === 1"
+                            class="btn btn-sm">上一页</button>
+                        <span>第 {{ lossPagination.page }} / {{ lossPagination.pages }} 页</span>
+                        <button 
+                            @click="lossPagination.page++; loadLoss()" 
+                            :disabled="lossPagination.page >= lossPagination.pages"
+                            class="btn btn-sm">下一页</button>
+                    </div>
+                    <div v-if="lossStats && lossStats.length" class="import-result">
+                        <div>统计结果：</div>
+                        <ul>
+                            <li v-for="(s, i) in lossStats" :key="i">{{ s.school }} / {{ s.type }}：{{ Number(s.days).toFixed(2) }}</li>
+                        </ul>
+                    </div>
+                </section>
+
+                <!-- 订单管理 -->
+                <section v-show="currentTab === 'orders'" class="admin-section">
+                    <div class="section-header">
+                        <h2>订单管理</h2>
+                        <div class="section-actions">
+                            <button @click="showOrderForm = true; editingOrder = null" class="btn btn-primary">新增订单</button>
+                            <button @click="showOrderImport = true" class="btn btn-secondary">批量导入</button>
+                            <button @click="exportOrders" class="btn btn-secondary">导出Excel</button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <input v-model="orderFilters.settle_month" type="month" :class="['filter-input', { 'has-value': orderFilters.settle_month }]">
+                        <input v-model="orderFilters.client" type="text" placeholder="甲方" class="filter-input">
+                        <button @click="loadOrders" class="btn btn-secondary">筛选</button>
+                        <button @click="resetOrderFilters" class="btn btn-link">重置</button>
+                    </div>
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>月份</th><th>甲方</th><th>一级项目</th><th>二级项目</th><th>角色</th><th>单位</th><th>标效</th><th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="r in orders" :key="r.id">
+                                    <td>{{ r.settle_month }}</td><td>{{ r.client }}</td><td>{{ r.project_level1 }}</td><td>{{ r.project_level2 }}</td><td>{{ r.role }}</td><td>{{ r.unit }}</td><td>{{ r.standard }}</td>
+                                    <td>
+                                        <button @click="editOrder(r)" class="btn btn-sm btn-primary">编辑</button>
+                                        <button @click="deleteOrder(r.id)" class="btn btn-sm btn-danger">删除</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+
+                <!-- 邮件联系人 -->
+                <section v-show="currentTab === 'email'" class="admin-section">
+                    <div class="section-header">
+                        <h2>邮件联系人</h2>
+                        <div class="section-actions">
+                            <button @click="showEmailContactForm = true; editingEmailContact = null; emailContactForm = { name:'', department:'', position:'', email:'', recipient_type:'cc' }" class="btn btn-primary">添加联系人</button>
+                        </div>
+                    </div>
+                    <div class="filter-bar">
+                        <select v-model="emailContactFilters.recipient_type" class="filter-input">
+                            <option value="">全部类型</option>
+                            <option value="to">收件人</option>
+                            <option value="cc">抄送人</option>
+                        </select>
+                        <button @click="loadEmailContacts" class="btn btn-secondary">筛选</button>
+                        <button @click="resetEmailContactFilters" class="btn btn-link">重置</button>
+                    </div>
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>ID</th><th>姓名</th><th>部门</th><th>职务</th><th>邮箱</th><th>类型</th><th>状态</th><th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="c in emailContacts" :key="c.id">
+                                    <td>{{ c.id }}</td>
+                                    <td>{{ c.name }}</td>
+                                    <td>{{ c.department }}</td>
+                                    <td>{{ c.position }}</td>
+                                    <td>{{ c.email }}</td>
+                                    <td>{{ c.recipient_type === 'to' ? '收件人' : '抄送人' }}</td>
+                                    <td>
+                                        <span :class="['status-badge', c.is_active ? 'status-active' : 'status-inactive']">
+                                            {{ c.is_active ? '启用' : '禁用' }}
+                                        </span>
+                                    </td>
+                                    <td>
+                                        <button @click="editEmailContact(c)" class="btn btn-sm btn-primary">编辑</button>
+                                        <button @click="toggleEmailContactStatus(c)" :class="['btn', 'btn-sm', c.is_active ? 'btn-warning' : 'btn-success']">
+                                            {{ c.is_active ? '禁用' : '启用' }}
+                                        </button>
+                                        <button @click="deleteEmailContact(c.id)" class="btn btn-sm btn-danger">删除</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="pagination" v-if="emailContactPagination.pages > 1">
+                        <button @click="emailContactPagination.page--; loadEmailContacts()" :disabled="emailContactPagination.page === 1" class="btn btn-sm">上一页</button>
+                        <span>第 {{ emailContactPagination.page }} / {{ emailContactPagination.pages }} 页</span>
+                        <button @click="emailContactPagination.page++; loadEmailContacts()" :disabled="emailContactPagination.page >= emailContactPagination.pages" class="btn btn-sm">下一页</button>
+                    </div>
+                </section>
+
+
+                <!-- 用户管理 -->
+                <section v-show="currentTab === 'user'" class="admin-section">
+                    <div class="section-header">
+                        <h2>用户管理</h2>
+                        <div class="section-actions">
+                            <button @click="showUserForm = true; editingUser = null; userForm = { username:'', school:'' }" class="btn btn-primary">添加用户</button>
+                        </div>
+                    </div>
+
+                    <!-- 筛选栏 -->
+                    <div class="filter-bar">
+                        <input v-model="userFilters.search" type="text" placeholder="搜索账号/姓名/学校" class="filter-input">
+                        <button @click="loadUsers" class="btn btn-secondary">筛选</button>
+                        <button @click="resetUserFilters" class="btn btn-link">重置</button>
+                    </div>
+
+                    <!-- 数据表格 -->
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>账号</th>
+                                    <th>学校</th>
+                                    <th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="u in users" :key="u.id">
+                                    <td>{{ u.id }}</td>
+                                    <td>{{ u.username }}</td>
+                                    <td>{{ u.school }}</td>
+                                    <td>
+                                        <button @click="editUser(u)" class="btn btn-sm btn-primary">编辑</button>
+                                        <button @click="deleteUser(u.id)" class="btn btn-sm btn-danger">删除</button>
+                                        <button v-if="!u.disabled" @click="disableUser(u.id)" class="btn btn-sm btn-warning">禁用</button>
+                                        <button @click="resetUserPassword(u)" class="btn btn-sm btn-secondary">重置密码</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- 分页 -->
+                    <div class="pagination" v-if="userPagination.pages > 1">
+                        <button 
+                            @click="userPagination.page--; loadUsers()" 
+                            :disabled="userPagination.page === 1"
+                            class="btn btn-sm">上一页</button>
+                        <span>第 {{ userPagination.page }} / {{ userPagination.pages }} 页</span>
+                        <button 
+                            @click="userPagination.page++; loadUsers()" 
+                            :disabled="userPagination.page >= userPagination.pages"
+                            class="btn btn-sm">下一页</button>
+                    </div>
+                </section>
+
+                <!-- 小组信息管理 -->
+                <section v-show="currentTab === 'group'" class="admin-section">
+                    <div class="section-header">
+                        <h2>小组信息管理</h2>
+                        <button @click="showGroupForm = true; editingGroup = null" class="btn btn-primary">创建小组</button>
+                    </div>
+
+                    <div class="cards-grid">
+                        <div v-for="group in groups" :key="group.id" class="group-card">
+                            <div class="card-avatar" v-if="group.avatar">
+                                <img :src="'/' + group.avatar" :alt="group.name">
+                            </div>
+                            <h3>{{ group.name }}</h3>
+                            <p class="slogan">{{ group.slogan || '暂无口号' }}</p>
+                            <p class="meta">学校：{{ group.school || '-' }}</p>
+                            <div class="card-actions">
+                                <button @click="editGroup(group)" class="btn btn-sm btn-primary">编辑</button>
+                                <button @click="deleteGroup(group.id)" class="btn btn-sm btn-danger">删除</button>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 人员信息管理 -->
+                <section v-show="currentTab === 'person'" class="admin-section">
+                    <div class="section-header">
+                        <h2>人员信息管理</h2>
+                        <div class="section-actions">
+                            <button @click="showPersonForm = true; editingPerson = null" class="btn btn-primary">添加人员</button>
+                            <button @click="showPersonImportDialog = true" class="btn btn-secondary">批量导入</button>
+                            <button 
+                                v-if="selectedPersons.length > 0" 
+                                @click="batchDeletePersons" 
+                                class="btn btn-danger">
+                                批量删除 ({{ selectedPersons.length }})
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 筛选栏 -->
+                    <div class="filter-bar">
+                        <select v-model="personFilters.school" class="filter-input" v-if="currentUser && currentUser.role === 'admin'">
+                            <option value="">全部学校</option>
+                            <option v-for="s in schoolOptions" :key="s" :value="s">{{ s }}</option>
+                        </select>
+                        <select v-model="personFilters.group_id" class="filter-input">
+                            <option value="">全部小组</option>
+                            <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+                        </select>
+                        <select v-model="personFilters.is_active" class="filter-input">
+                            <option value="">全部状态</option>
+                            <option value="true">在职</option>
+                            <option value="false">离职</option>
+                        </select>
+                        <input v-model="personFilters.search" placeholder="搜索姓名" class="filter-input">
+                        <button @click="loadPersons" class="btn btn-secondary">筛选</button>
+                        <button @click="resetPersonFilters" class="btn btn-link">重置</button>
+                    </div>
+
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th><input type="checkbox" @change="toggleAllPersons" v-model="selectAllPersons"></th>
+                                    <th>ID</th>
+                                    <th>姓名</th>
+                                    <th>小组</th>
+                                    <th>学校</th>
+                                    <th>状态</th>
+                                    <th>进入日期</th>
+                                    <th>退出日期</th>
+                                    <th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="person in persons" :key="person.id">
+                                    <td><input type="checkbox" :value="person.id" v-model="selectedPersons"></td>
+                                    <td>{{ person.id }}</td>
+                                    <td>
+                                        <div class="person-info">
+                                            <img v-if="person.avatar" :src="'/' + person.avatar" class="avatar-sm">
+                                            {{ person.name }}
+                                        </div>
+                                    </td>
+                                    <td>{{ person.group_name }}</td>
+                                    <td>
+                                        {{ person.school }}
+                                        <span v-if="isPersonGroupSchoolMismatch(person)" class="status-badge inactive" style="margin-left:6px;">不一致</span>
+                                    </td>
+                                    <td>
+                                        <span :class="['status-badge', person.is_active ? 'active' : 'inactive']">
+                                            {{ person.is_active ? '在职' : '离职' }}
+                                        </span>
+                                    </td>
+                                    <td>{{ person.entry_date }}</td>
+                                    <td>{{ person.exit_date || '-' }}</td>
+                                    <td>
+                                        <button @click="editPerson(person)" class="btn btn-sm btn-primary">编辑</button>
+                                        <button @click="deletePerson(person.id)" class="btn btn-sm btn-danger">删除</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- 分页 -->
+                    <div class="pagination" v-if="personPagination.pages > 1">
+                        <button 
+                            @click="personPagination.page--; loadPersons()" 
+                            :disabled="personPagination.page === 1"
+                            class="btn btn-sm">上一页</button>
+                        <span>第 {{ personPagination.page }} / {{ personPagination.pages }} 页</span>
+                        <button 
+                            @click="personPagination.page++; loadPersons()" 
+                            :disabled="personPagination.page >= personPagination.pages"
+                            class="btn btn-sm">下一页</button>
+                    </div>
+                </section>
+
+                <!-- 学校汇总统计 -->
+                <section v-show="currentTab === 'school-summary'" class="admin-section">
+                    <div class="section-header">
+                        <h2>学校汇总统计</h2>
+                        <div class="section-actions">
+                            <a href="school-summary-email.html" target="_blank" class="btn btn-primary">发送汇总邮件</a>
+                        </div>
+                    </div>
+
+                    <!-- 周期选择器 -->
+                    <div class="filter-bar">
+                        <select v-model="summaryPeriod.type" class="filter-input" @change="onSummaryPeriodTypeChange">
+                            <option value="month">月度</option>
+                            <option value="week">周度</option>
+                        </select>
+                        <select v-model="summaryPeriod.year" class="filter-input" @change="loadSchoolSummary">
+                            <option v-for="y in summaryYearOptions" :key="y" :value="y">{{ y }}年</option>
+                        </select>
+                        <select v-if="summaryPeriod.type === 'month'" v-model="summaryPeriod.month" class="filter-input" @change="loadSchoolSummary">
+                            <option v-for="m in 12" :key="m" :value="m">{{ m }}月</option>
+                        </select>
+                        <select v-if="summaryPeriod.type === 'week'" v-model="summaryPeriod.week" class="filter-input" @change="loadSchoolSummary">
+                            <option v-for="w in 53" :key="w" :value="w">第{{ w }}周</option>
+                        </select>
+                        <button @click="loadSchoolSummary" class="btn btn-secondary" :disabled="summaryLoading">
+                            {{ summaryLoading ? '加载中...' : '查询' }}
+                        </button>
+                    </div>
+
+                    <!-- 加载状态提示 -->
+                    <div v-if="summaryLoading" class="loading-indicator">
+                        <div class="loading-spinner"></div>
+                        <p>数据加载中，请稍候...</p>
+                    </div>
+
+                    <!-- 数据表格 -->
+                    <div v-if="!summaryLoading" class="table-container">
+                        <table class="data-table school-summary-table">
+                            <thead>
+                                <tr>
+                                    <th @click="sortSummaryTable('school')" class="sortable">
+                                        学校
+                                        <span v-if="summarySort.field === 'school'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('active_persons')" class="sortable">
+                                        当前在职人数
+                                        <span v-if="summarySort.field === 'active_persons'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('exit_persons')" class="sortable">
+                                        离职人数
+                                        <span v-if="summarySort.field === 'exit_persons'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('entry_persons')" class="sortable">
+                                        新增人数
+                                        <span v-if="summarySort.field === 'entry_persons'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('prev_total_work_days')" class="sortable">
+                                        上周期整体产出人天
+                                        <span v-if="summarySort.field === 'prev_total_work_days'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('total_work_days')" class="sortable">
+                                        整体产出人天
+                                        <span v-if="summarySort.field === 'total_work_days'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('prev_avg_work_days')" class="sortable">
+                                        上周期人均产出人天
+                                        <span v-if="summarySort.field === 'prev_avg_work_days'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('avg_work_days')" class="sortable">
+                                        人均产出人天
+                                        <span v-if="summarySort.field === 'avg_work_days'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('target_value')" class="sortable">
+                                        目标产值
+                                        <span v-if="summarySort.field === 'target_value'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('prev_total_value')" class="sortable">
+                                        上周期整体产值
+                                        <span v-if="summarySort.field === 'prev_total_value'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('total_value')" class="sortable">
+                                        整体产值
+                                        <span v-if="summarySort.field === 'total_value'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('prev_avg_value')" class="sortable">
+                                        上周期人均产值
+                                        <span v-if="summarySort.field === 'prev_avg_value'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('avg_value')" class="sortable">
+                                        人均产值
+                                        <span v-if="summarySort.field === 'avg_value'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('prev_achievement_rate')" class="sortable">
+                                        上周期产值达成率
+                                        <span v-if="summarySort.field === 'prev_achievement_rate'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('achievement_rate')" class="sortable">
+                                        产值达成率
+                                        <span v-if="summarySort.field === 'achievement_rate'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('achieved_count')" class="sortable">
+                                        达成人数
+                                        <span v-if="summarySort.field === 'achieved_count'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('prev_achievement_ratio')" class="sortable">
+                                        上周期产值达标比
+                                        <span v-if="summarySort.field === 'prev_achievement_ratio'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('achievement_ratio')" class="sortable">
+                                        产值达标比
+                                        <span v-if="summarySort.field === 'achievement_ratio'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('total_loss_days')" class="sortable">
+                                        损耗人天
+                                        <span v-if="summarySort.field === 'total_loss_days'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                    <th @click="sortSummaryTable('avg_loss_days')" class="sortable">
+                                        人均损耗
+                                        <span v-if="summarySort.field === 'avg_loss_days'" class="sort-icon">
+                                            {{ summarySort.order === 'asc' ? '↑' : '↓' }}
+                                        </span>
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="(stat, index) in sortedSummaryData" :key="index">
+                                    <td>{{ stat.school }}</td>
+                                    <td>{{ stat.active_persons }}</td>
+                                    <td>{{ stat.exit_persons }}</td>
+                                    <td>{{ stat.entry_persons }}</td>
+                                    <td>{{ stat.prev_total_work_days !== null ? stat.prev_total_work_days : '-' }}</td>
+                                    <td>{{ stat.total_work_days }}</td>
+                                    <td>{{ stat.prev_avg_work_days !== null ? stat.prev_avg_work_days : '-' }}</td>
+                                    <td>{{ stat.avg_work_days || '-' }}</td>
+                                    <td>{{ stat.target_value }}</td>
+                                    <td>{{ stat.prev_total_value !== null ? stat.prev_total_value : '-' }}</td>
+                                    <td>{{ stat.total_value }}</td>
+                                    <td>{{ stat.prev_avg_value !== null ? stat.prev_avg_value : '-' }}</td>
+                                    <td>{{ stat.avg_value || '-' }}</td>
+                                    <td>{{ stat.prev_achievement_rate !== null ? stat.prev_achievement_rate + '%' : '-' }}</td>
+                                    <td>{{ stat.achievement_rate }}%</td>
+                                    <td>{{ stat.achieved_count }}</td>
+                                    <td>{{ stat.prev_achievement_ratio !== null ? stat.prev_achievement_ratio + '%' : '-' }}</td>
+                                    <td>{{ stat.achievement_ratio }}%</td>
+                                    <td>{{ stat.total_loss_days || 0 }}</td>
+                                    <td>{{ stat.avg_loss_days || 0 }}</td>
+                                </tr>
+                                <tr v-if="summaryData.length === 0">
+                                    <td colspan="20" style="text-align: center; color: #999; padding: 40px;">
+                                        暂无数据
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+            </main>
+        </div>
+
+        <!-- 作业记录表单弹窗 -->
+        <div v-if="showWorkForm" class="modal-overlay" @click.self="showWorkForm = false">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>{{ editingWork ? '编辑' : '添加' }}作业记录</h3>
+                    <button @click="showWorkForm = false" class="close-btn">×</button>
+                </div>
+                <form @submit.prevent="saveWork" class="modal-body">
+                    <div class="form-group">
+                        <label>日期 *</label>
+                        <input type="date" v-model="workForm.date" required :class="{ 'has-value': workForm.date }">
+                    </div>
+                    <div class="form-group">
+                        <label>人员 *</label>
+                        <select v-model="workForm.person_id" required>
+                            <option value="">请选择</option>
+                            <option v-for="p in personOptions" :key="p.id" :value="p.id">{{ p.name }}</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>项目</label>
+                        <input type="text" v-model="workForm.project">
+                    </div>
+                    <div class="form-group">
+                        <label>角色</label>
+                        <input type="text" v-model="workForm.role">
+                    </div>
+                    <div class="form-group">
+                        <label>目标作业量</label>
+                        <input type="number" v-model.number="workForm.target_amount" min="0">
+                    </div>
+                    <div class="form-group">
+                        <label>实际作业量</label>
+                        <input type="number" v-model.number="workForm.actual_amount" min="0" step="0.01">
+                    </div>
+                    <div class="form-group">
+                        <label>作业时长（小时）</label>
+                        <input type="number" v-model.number="workForm.work_duration" min="0" step="0.01">
+                    </div>
+                    <div class="form-group">
+                        <label>积分（自动计算）</label>
+                        <input type="number" v-model.number="workForm.points" min="0" readonly disabled style="background-color: #f0f0f0; cursor: not-allowed;">
+                        <p class="form-hint" style="font-size: 12px; color: #666; margin-top: 4px;">积分根据日期、项目、角色、实际量自动计算</p>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showWorkForm = false" class="btn btn-secondary">取消</button>
+                        <button type="submit" class="btn btn-primary">保存</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- 出勤报备表单弹窗 -->
+        <div v-if="showAttendanceForm" class="modal-overlay" @click.self="showAttendanceForm = false">
+            <div class="modal">
+                <div class="modal-header"><h3>{{ editingAttendance ? '编辑' : '新增' }}出勤报备</h3><button @click="showAttendanceForm = false" class="close-btn">×</button></div>
+                <form @submit.prevent="saveAttendance" class="modal-body">
+                    <div class="form-group"><label>日期 *</label><input type="date" v-model="attendanceForm.date" required :class="{ 'has-value': attendanceForm.date }"></div>
+                    <div class="form-group"><label>学校 *</label>
+                        <select v-if="currentUser && currentUser.role === 'admin'" v-model="attendanceForm.school" required>
+                            <option v-for="s in schoolOptions" :key="s" :value="s">{{ s }}</option>
+                        </select>
+                        <input v-else type="text" v-model="attendanceForm.school" readonly>
+                    </div>
+                    <div class="form-group"><label>应到 *</label><input type="number" v-model.number="attendanceForm.should_count" min="0" required></div>
+                    <div class="form-group"><label>实到 *</label><input type="number" v-model.number="attendanceForm.actual_count" min="0" required></div>
+                    <div class="form-group"><label>迟到人数</label><input type="number" v-model.number="attendanceForm.late_count" min="0"></div>
+
+                    <div class="form-group"><label>旷工人数</label><input type="number" v-model.number="attendanceForm.absent_count" min="0"></div>
+                    <div class="form-actions"><button type="button" @click="showAttendanceForm = false" class="btn btn-secondary">取消</button><button type="submit" class="btn btn-primary">保存</button></div>
+                </form>
+            </div>
+        </div>
+
+        <!-- 损耗记录表单弹窗 -->
+        <div v-if="showLossForm" class="modal-overlay" @click.self="showLossForm = false">
+            <div class="modal">
+                <div class="modal-header"><h3>{{ editingLoss ? '编辑' : '新增' }}损耗记录</h3><button @click="showLossForm = false" class="close-btn">×</button></div>
+                <form @submit.prevent="saveLoss" class="modal-body">
+                    <div class="form-group"><label>日期 *</label><input type="date" v-model="lossForm.date" required :class="{ 'has-value': lossForm.date }"></div>
+                    <div class="form-group"><label>学校 *</label>
+                        <select v-if="currentUser && currentUser.role === 'admin'" v-model="lossForm.school" required>
+                            <option v-for="s in schoolOptions" :key="s" :value="s">{{ s }}</option>
+                        </select>
+                        <input v-else type="text" v-model="lossForm.school" readonly>
+                    </div>
+                    <div class="form-group"><label>姓名 *</label>
+                        <select v-model="lossForm.person_name" required>
+                            <option v-for="p in personOptions" :key="p.id" :value="p.name">{{ p.name }}</option>
+                        </select>
+                    </div>
+                    <div class="form-group"><label>类型 *</label><select v-model="lossForm.type" required><option v-for="t in lossTypes" :key="t" :value="t">{{ t }}</option></select></div>
+                    <div class="form-group"><label>人天 *</label><input type="number" step="0.1" v-model.number="lossForm.person_days" min="0" required></div>
+                    <div class="form-group"><label>说明</label><input type="text" v-model="lossForm.detail" maxlength="200" placeholder="类型为其他时必填"></div>
+                    <div class="form-actions"><button type="button" @click="showLossForm = false" class="btn btn-secondary">取消</button><button type="submit" class="btn btn-primary">保存</button></div>
+                </form>
+            </div>
+        </div>
+
+        <!-- 订单表单弹窗 -->
+        <div v-if="showOrderForm" class="modal-overlay" @click.self="showOrderForm = false">
+            <div class="modal">
+                <div class="modal-header"><h3>{{ editingOrder ? '编辑' : '新增' }}订单</h3><button @click="showOrderForm = false" class="close-btn">×</button></div>
+                <form @submit.prevent="saveOrder" class="modal-body">
+                    <div class="form-group"><label>结算月份 *</label><input type="month" v-model="orderForm.settle_month" required :class="{ 'has-value': orderForm.settle_month }"></div>
+                    <div class="form-group"><label>甲方 *</label><input type="text" v-model="orderForm.client" required></div>
+                    <div class="form-group"><label>一级项目 *</label><input type="text" v-model="orderForm.project_level1" required></div>
+                    <div class="form-group"><label>二级项目 *</label><input type="text" v-model="orderForm.project_level2" required></div>
+                    <div class="form-group"><label>角色 *</label><select v-model="orderForm.role" required><option>制作</option><option>质检</option><option>验收</option></select></div>
+                    <div class="form-group"><label>结算单位 *</label><select v-model="orderForm.unit" required><option>框</option><option>2D框</option><option>3D框</option><option>点</option><option>线</option><option>帧</option></select></div>
+                    <div class="form-group"><label>标效 *</label><input type="number" v-model.number="orderForm.standard" min="0" required></div>
+                    
+                    <div class="form-actions"><button type="button" @click="showOrderForm = false" class="btn btn-secondary">取消</button><button type="submit" class="btn btn-primary">保存</button></div>
+                </form>
+            </div>
+        </div>
+
+        <!-- 订单导入弹窗 -->
+        <div v-if="showOrderImport" class="modal-overlay" @click.self="showOrderImport = false">
+            <div class="modal">
+                <div class="modal-header"><h3>订单批量导入</h3><button @click="showOrderImport = false" class="close-btn">×</button></div>
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label>选择文件（Excel/CSV）</label>
+                        <input type="file" @change="handleOrderImportFile" accept=".xlsx,.xls,.csv">
+                        <p class="form-hint">模板列：结算月份、甲方、一级项目、二级项目、角色、结算单位、标效、学校（可选）</p>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showOrderImport = false" class="btn btn-secondary">关闭</button>
+                        <button type="button" @click="downloadOrderTemplate" class="btn btn-secondary">下载模板</button>
+                        <button @click="doOrderImport" :disabled="!orderImportFile" class="btn btn-primary">导入</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 小组表单弹窗 -->
+        <div v-if="showGroupForm" class="modal-overlay" @click.self="showGroupForm = false">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>{{ editingGroup ? '编辑' : '创建' }}小组</h3>
+                    <button @click="showGroupForm = false" class="close-btn">×</button>
+                </div>
+                <form @submit.prevent="saveGroup" class="modal-body">
+                    <div class="form-group">
+                        <label>小组名称 *</label>
+                        <input type="text" v-model="groupForm.name" required>
+                    </div>
+                    <div class="form-group">
+                        <label>小组口号</label>
+                        <input type="text" v-model="groupForm.slogan">
+                    </div>
+                    <div class="form-group">
+                        <label>学校</label>
+                        <input type="text" v-model="groupForm.school" placeholder="可选">
+                    </div>
+                    <div class="form-group">
+                        <label>小组头像</label>
+                        <input type="file" @change="handleGroupAvatar" accept="image/*">
+                        <img v-if="groupForm.avatarPreview" :src="groupForm.avatarPreview" class="avatar-preview">
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showGroupForm = false" class="btn btn-secondary">取消</button>
+                        <button type="submit" class="btn btn-primary">保存</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- 人员表单弹窗 -->
+        <div v-if="showPersonForm" class="modal-overlay" @click.self="showPersonForm = false">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>{{ editingPerson ? '编辑' : '添加' }}人员</h3>
+                    <button @click="showPersonForm = false" class="close-btn">×</button>
+                </div>
+                <form @submit.prevent="savePerson" class="modal-body">
+                    <div class="form-group">
+                        <label>姓名 *</label>
+                        <input type="text" v-model="personForm.name" required>
+                    </div>
+                    <div class="form-group">
+                        <label>所属小组</label>
+                        <select v-model="personForm.group_id">
+                            <option value="">无</option>
+                            <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>学校</label>
+                        <input type="text" v-model="personForm.school" placeholder="可选">
+                    </div>
+                    <div class="form-group">
+                        <label>在职状态</label>
+                        <label class="checkbox-label">
+                            <input type="checkbox" v-model="personForm.is_active">
+                            在职
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label>进入日期</label>
+                        <input type="date" v-model="personForm.entry_date" :class="{ 'has-value': personForm.entry_date }">
+                    </div>
+                    <div class="form-group">
+                        <label>退出日期</label>
+                        <input type="date" v-model="personForm.exit_date" :class="{ 'has-value': personForm.exit_date }">
+                    </div>
+                    <div class="form-group">
+                        <label>头像</label>
+                        <input type="file" @change="handlePersonAvatar" accept="image/*">
+                        <img v-if="personForm.avatarPreview" :src="personForm.avatarPreview" class="avatar-preview">
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showPersonForm = false" class="btn btn-secondary">取消</button>
+                        <button type="submit" class="btn btn-primary">保存</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- 批量导入弹窗 -->
+        <div v-if="showImportDialog" class="modal-overlay" @click.self="showImportDialog = false">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>批量导入作业记录</h3>
+                    <button @click="showImportDialog = false" class="close-btn">×</button>
+                </div>
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label>选择文件（Excel/CSV）</label>
+                        <input type="file" ref="importFile" @change="handleImportFile" accept=".xlsx,.xls,.csv">
+                        <p class="form-hint">文件需包含列：日期、学校、姓名、项目、角色、目标量、实际量、时长（积分自动计算）</p>
+                    </div>
+                    <div v-if="importResult" class="import-result">
+                        <p :class="importResult.success ? 'success' : 'error'">
+                            {{ importResult.message }}
+                        </p>
+                        <div v-if="importResult.errors && importResult.errors.length > 0">
+                            <p>错误详情：</p>
+                            <ul>
+                                <li v-for="(error, idx) in importResult.errors" :key="idx">{{ error }}</li>
+                            </ul>
+                        </div>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showImportDialog = false" class="btn btn-secondary">关闭</button>
+                        <button type="button" @click="downloadWorkTemplate" class="btn btn-secondary">下载模板</button>
+                        <button @click="doImport" :disabled="!importFile" class="btn btn-primary">导入</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 在线表格弹窗 -->
+        <div v-if="showOnlineTable" class="modal-overlay" @click.self="showOnlineTable = false">
+            <div class="modal" style="max-width: 95%; width: 1400px;">
+                <div class="modal-header">
+                    <h3>在线输入作业数据</h3>
+                    <button @click="showOnlineTable = false" class="close-btn">×</button>
+                </div>
+                <div class="modal-body">
+                    <div class="form-hint" style="margin-bottom: 12px;">
+                        <p>• 支持直接在表格中输入数据，或从Excel粘贴多行数据</p>
+                        <p>• 粘贴时请对齐对应列，系统会自动添加行</p>
+                        <p>• 日期格式示例：2025-11-25 或2025/11/25</p>
+                        <p>• <strong>积分会根据日期、项目、角色、实际量自动计算，无需手动输入</strong></p>
+                    </div>
+                    <div style="overflow-x: auto; max-height: 500px;">
+                        <table class="data-table" style="min-width: 1200px;">
+                            <thead>
+                                <tr>
+                                    <th style="width: 40px;">#</th>
+                                    <th style="width: 110px;">日期 *</th>
+                                    <th style="width: 150px;">学校</th>
+                                    <th style="width: 100px;">姓名 *</th>
+                                    <th style="width: 120px;">项目 *</th>
+                                    <th style="width: 100px;">角色</th>
+                                    <th style="width: 100px;">目标量</th>
+                                    <th style="width: 100px;">实际量</th>
+                                    <th style="width: 100px;">时长(h)</th>
+                                    <th style="width: 100px;">积分（自动）</th>
+                                    <th style="width: 80px;">操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="(row, index) in onlineTableData" :key="index">
+                                    <td>{{ index + 1 }}</td>
+                                    <td><input type="text" v-model="row.date" @paste="pasteToOnlineTable($event, index, 'date')" placeholder="YYYY-MM-DD" style="width: 100%;"></td>
+                                    <td><input type="text" v-model="row.school" @paste="pasteToOnlineTable($event, index, 'school')" style="width: 100%;" :disabled="currentUser && currentUser.role !== 'admin'"></td>
+                                    <td><input type="text" v-model="row.person_name" @paste="pasteToOnlineTable($event, index, 'person_name')" placeholder="必填" style="width: 100%;"></td>
+                                    <td><input type="text" v-model="row.project" @paste="pasteToOnlineTable($event, index, 'project')" placeholder="必填" style="width: 100%;"></td>
+                                    <td><input type="text" v-model="row.role" @paste="pasteToOnlineTable($event, index, 'role')" style="width: 100%;"></td>
+                                    <td><input type="number" v-model.number="row.target_amount" @paste="pasteToOnlineTable($event, index, 'target_amount')" style="width: 100%;"></td>
+                                    <td><input type="number" v-model.number="row.actual_amount" @paste="pasteToOnlineTable($event, index, 'actual_amount')" style="width: 100%;"></td>
+                                    <td><input type="number" step="0.1" v-model.number="row.work_duration" @paste="pasteToOnlineTable($event, index, 'work_duration')" style="width: 100%;"></td>
+                                    <td><input type="number" v-model.number="row.points" readonly disabled style="width: 100%; background-color: #f0f0f0; cursor: not-allowed;"></td>
+                                    <td><button @click="deleteOnlineTableRow(index)" class="btn btn-sm btn-danger">删除</button></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div style="margin-top: 12px;">
+                        <button @click="addOnlineTableRow" class="btn btn-secondary">添加行</button>
+                    </div>
+                    <div v-if="onlineTableResult" class="import-result" style="margin-top: 12px;">
+                        <p :class="onlineTableResult.success ? 'success' : 'error'">
+                            {{ onlineTableResult.message }}
+                        </p>
+                        <div v-if="onlineTableResult.errors && onlineTableResult.errors.length > 0">
+                            <p>错误详情：</p>
+                            <ul>
+                                <li v-for="(error, idx) in onlineTableResult.errors" :key="idx">{{ error }}</li>
+                            </ul>
+                        </div>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showOnlineTable = false" class="btn btn-secondary">关闭</button>
+                        <button @click="saveOnlineTableData" class="btn btn-primary">保存数据</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 人员批量导入弹窗 -->
+        <div v-if="showPersonImportDialog" class="modal-overlay" @click.self="showPersonImportDialog = false">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>批量导入人员</h3>
+                    <button @click="showPersonImportDialog = false" class="close-btn">×</button>
+                </div>
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label>选择文件（Excel/CSV）</label>
+                        <input type="file" ref="personImportFile" @change="handlePersonImportFile" accept=".xlsx,.xls,.csv">
+                        <p class="form-hint">模板列：姓名（必填）、学校（可选）、小组（可选）、在职（是/否）、进入日期、退出日期（可选）、头像文件名（配合zip，可选）</p>
+                        <div class="form-group">
+                            <label>头像压缩包（zip，可选）</label>
+                            <input type="file" @change="handlePersonAvatarZipFile" accept=".zip">
+                            <p class="form-hint">如上传zip，请在表格中填写每行的“头像文件名”，系统将从zip中按文件名匹配并导入头像。支持 jpg/jpeg/png/webp/gif。</p>
+                        </div>
+                        <p class="form-hint">普通用户默认导入到自己的学校；管理员可在模板中指定学校。</p>
+                    </div>
+                    <div v-if="personImportResult" class="import-result">
+                        <p :class="personImportResult.success ? 'success' : 'error'">
+                            {{ personImportResult.message }}
+                        </p>
+                        <div v-if="personImportResult.errors && personImportResult.errors.length > 0">
+                            <p>错误详情：</p>
+                            <ul>
+                                <li v-for="(error, idx) in personImportResult.errors" :key="idx">{{ error }}</li>
+                            </ul>
+                        </div>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showPersonImportDialog = false" class="btn btn-secondary">关闭</button>
+                        <button type="button" @click="downloadPersonTemplate" class="btn btn-secondary">下载模板</button>
+                        <button @click="doPersonImport" :disabled="!personImportFile" class="btn btn-primary">导入</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 用户表单弹窗 -->
+        <div v-if="showUserForm" class="modal-overlay" @click.self="showUserForm = false">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>{{ editingUser ? '编辑' : '添加' }}用户</h3>
+                    <button @click="showUserForm = false" class="close-btn">×</button>
+                </div>
+                <form @submit.prevent="saveUser" class="modal-body">
+                    <div class="form-group">
+                        <label>账号 *</label>
+                        <input type="text" v-model="userForm.username" required>
+                    </div>
+                    <div class="form-group">
+                        <label>学校</label>
+                        <input type="text" v-model="userForm.school">
+                    </div>
+                    <div class="form-group">
+                        <label>现场负责人</label>
+                        <input type="text" v-model="userForm.onsite_leader" placeholder="如：张三">
+                    </div>
+                    <div class="form-group">
+                        <label>现场负责人邮箱</label>
+                        <input type="email" v-model="userForm.email" placeholder="现场负责人的邮箱">
+                    </div>
+                    <div class="form-group">
+                        <label>销售负责人</label>
+                        <input type="text" v-model="userForm.sales_leader" placeholder="如：李四">
+                    </div>
+                    <div class="form-group">
+                        <label>销售负责人邮箱</label>
+                        <input type="email" v-model="userForm.sales_email" placeholder="销售负责人的邮箱">
+                    </div>
+                    <div class="form-group">
+                        <label>校方联系人（可添加多个）</label>
+                        <div class="contact-list">
+                            <div class="contact-item" v-for="(c, idx) in userForm.school_contacts" :key="idx" style="display:flex; gap:8px; align-items:center; margin-bottom:6px">
+                                <input type="text" v-model="c.name" placeholder="姓名" style="flex:1">
+                                <input type="email" v-model="c.email" placeholder="邮箱" style="flex:1">
+                                <button type="button" class="btn btn-sm btn-danger" @click="userForm.school_contacts.splice(idx,1)">删除</button>
+                            </div>
+                            <button type="button" class="btn btn-sm btn-secondary" @click="userForm.school_contacts.push({name:'', email:''})">添加联系人</button>
+                        </div>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showUserForm = false" class="btn btn-secondary">取消</button>
+                        <button type="submit" class="btn btn-primary">保存</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- 新增：账号密码提示弹窗（支持一键复制） -->
+        <div v-if="showCredentials" class="modal-overlay" @click.self="showCredentials = false">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>用户凭据</h3>
+                    <button @click="showCredentials = false" class="close-btn">×</button>
+                </div>
+                <div class="modal-body">
+                    <p>账号：<strong>{{ credentials.username }}</strong></p>
+                    <p>密码：<strong>{{ credentials.password }}</strong></p>
+                    <div class="form-actions">
+                        <button @click="copyCredentials" class="btn btn-primary">一键复制</button>
+                        <button @click="showCredentials = false" class="btn btn-secondary">关闭</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 新增：所有用户自助修改密码弹窗 -->
+        <div v-if="showSelfReset" class="modal-overlay" @click.self="showSelfReset = false">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>修改密码</h3>
+                    <button @click="showSelfReset = false" class="close-btn">×</button>
+                </div>
+                <form @submit.prevent="submitSelfReset" class="modal-body">
+                    <div class="form-group">
+                        <label>旧密码 *</label>
+                        <input type="password" v-model="selfReset.old_password" required>
+                    </div>
+                    <div class="form-group">
+                        <label>新密码 *</label>
+                        <input type="password" v-model="selfReset.new_password" required>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showSelfReset = false" class="btn btn-secondary">取消</button>
+                        <button type="submit" class="btn btn-primary">提交</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- 邮件联系人表单弹窗 -->
+        <div v-if="showEmailContactForm" class="modal-overlay" @click.self="showEmailContactForm = false">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>{{ editingEmailContact ? '编辑' : '添加' }}联系人</h3>
+                    <button @click="showEmailContactForm = false" class="close-btn">×</button>
+                </div>
+                <form @submit.prevent="saveEmailContact" class="modal-body">
+                    <div class="form-group"><label>姓名 *</label><input type="text" v-model="emailContactForm.name" required></div>
+                    <div class="form-group"><label>部门</label><input type="text" v-model="emailContactForm.department"></div>
+                    <div class="form-group"><label>职务</label><input type="text" v-model="emailContactForm.position"></div>
+                    <div class="form-group"><label>邮箱 *</label><input type="email" v-model="emailContactForm.email" required></div>
+                    <div class="form-group"><label>类型 *</label>
+                        <select v-model="emailContactForm.recipient_type" required>
+                            <option value="to">收件人</option>
+                            <option value="cc">抄送人</option>
+                        </select>
+                    </div>
+                    <div class="form-actions"><button type="button" @click="showEmailContactForm = false" class="btn btn-secondary">取消</button><button type="submit" class="btn btn-primary">保存</button></div>
+                </form>
+            </div>
+        </div>
+
+        <!-- 出勤报备批量上传弹窗 -->
+        <div v-if="showAttendanceImport" class="modal-overlay" @click.self="showAttendanceImport = false">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>出勤报备批量上传</h3>
+                    <button @click="showAttendanceImport = false" class="close-btn">×</button>
+                </div>
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label>选择文件（Excel/CSV）</label>
+                        <input type="file" @change="handleAttendanceImportFile" accept=".xlsx,.xls,.csv">
+                        <p class="form-hint">文件需包含列：日期、学校、应到、实到</p>
+                    </div>
+                    <div v-if="attendanceImportResult" class="import-result">
+                        <p :class="attendanceImportResult.success ? 'success' : 'error'">
+                            {{ attendanceImportResult.message }}
+                        </p>
+                        <div v-if="attendanceImportResult.errors && attendanceImportResult.errors.length > 0">
+                            <p>错误详情：</p>
+                            <ul>
+                                <li v-for="(error, idx) in attendanceImportResult.errors" :key="idx">{{ error }}</li>
+                            </ul>
+                        </div>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showAttendanceImport = false" class="btn btn-secondary">关闭</button>
+                        <button type="button" @click="downloadAttendanceTemplate" class="btn btn-secondary">下载模板</button>
+                        <button @click="doAttendanceImport" :disabled="!attendanceImportFile" class="btn btn-primary">导入</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 损耗统计在线表格弹窗 -->
+        <div v-if="showLossOnlineTable" class="modal-overlay" @click.self="showLossOnlineTable = false">
+            <div class="modal" style="max-width: 95%; width: 1200px;">
+                <div class="modal-header">
+                    <h3>在线输入损耗统计数据</h3>
+                    <button @click="showLossOnlineTable = false" class="close-btn">×</button>
+                </div>
+                <div class="modal-body">
+                    <div class="form-hint" style="margin-bottom: 12px;">
+                        <p>• 支持直接在表格中输入数据，或从Fxcel粘贴多行数据</p>
+                        <p>• 粘贴时请对齐对应列，系统会自动添加行</p>
+                        <p>• 类型必须是：培训、停产、请假、调休、空产、返修、停电、断网、平台问题、考试、上课、旷工、其他</p>
+                    </div>
+                    <div style="overflow-x: auto; max-height: 500px;">
+                        <table class="data-table" style="min-width: 1000px;">
+                            <thead>
+                                <tr>
+                                    <th style="width: 40px;">#</th>
+                                    <th style="width: 110px;">日期 *</th>
+                                    <th style="width: 150px;">学校</th>
+                                    <th style="width: 100px;">姓名 *</th>
+                                    <th style="width: 100px;">类型 *</th>
+                                    <th style="width: 100px;">人天 *</th>
+                                    <th style="width: 200px;">说明</th>
+                                    <th style="width: 80px;">操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="(row, index) in lossOnlineTableData" :key="index">
+                                    <td>{{ index + 1 }}</td>
+                                    <td><input type="text" v-model="row.date" @paste="pasteToLossOnlineTable($event, index, 'date')" placeholder="YYYY-MM-DD" style="width: 100%;"></td>
+                                    <td><input type="text" v-model="row.school" @paste="pasteToLossOnlineTable($event, index, 'school')" style="width: 100%;" :disabled="currentUser && currentUser.role !== 'admin'"></td>
+                                    <td><input type="text" v-model="row.person_name" @paste="pasteToLossOnlineTable($event, index, 'person_name')" placeholder="必填" style="width: 100%;"></td>
+                                    <td>
+                                        <select v-model="row.type" @paste="pasteToLossOnlineTable($event, index, 'type')" style="width: 100%; padding: 6px 8px; background: var(--card); border: 1px solid var(--border); border-radius: 4px; color: var(--text);">
+                                            <option value="">选择类型</option>
+                                            <option v-for="t in lossTypes" :key="t" :value="t">{{ t }}</option>
+                                        </select>
+                                    </td>
+                                    <td><input type="number" step="0.1" v-model.number="row.person_days" @paste="pasteToLossOnlineTable($event, index, 'person_days')" style="width: 100%;"></td>
+                                    <td><input type="text" v-model="row.detail" @paste="pasteToLossOnlineTable($event, index, 'detail')" placeholder="类型为其他时必填" style="width: 100%;"></td>
+                                    <td><button @click="deleteLossOnlineTableRow(index)" class="btn btn-sm btn-danger">删除</button></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div style="margin-top: 12px;">
+                        <button @click="addLossOnlineTableRow" class="btn btn-secondary">添加行</button>
+                    </div>
+                    <div v-if="lossOnlineTableResult" class="import-result" style="margin-top: 12px;">
+                        <p :class="lossOnlineTableResult.success ? 'success' : 'error'">
+                            {{ lossOnlineTableResult.message }}
+                        </p>
+                        <div v-if="lossOnlineTableResult.errors && lossOnlineTableResult.errors.length > 0">
+                            <p>错误详情：</p>
+                            <ul>
+                                <li v-for="(error, idx) in lossOnlineTableResult.errors" :key="idx">{{ error }}</li>
+                            </ul>
+                        </div>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showLossOnlineTable = false" class="btn btn-secondary">关闭</button>
+                        <button @click="saveLossOnlineTableData" class="btn btn-primary">保存数据</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 损耗统计批量上传弹窗 -->
+        <div v-if="showLossImport" class="modal-overlay" @click.self="showLossImport = false">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>损耗统计批量上传</h3>
+                    <button @click="showLossImport = false" class="close-btn">×</button>
+                </div>
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label>选择文件（Excel/CSV）</label>
+                        <input type="file" @change="handleLossImportFile" accept=".xlsx,.xls,.csv">
+                        <p class="form-hint">文件需包含列：日期、学校、姓名、类型、人天、说明（可选）</p>
+                    </div>
+                    <div v-if="lossImportResult" class="import-result">
+                        <p :class="lossImportResult.success ? 'success' : 'error'">
+                            {{ lossImportResult.message }}
+                        </p>
+                        <div v-if="lossImportResult.errors && lossImportResult.errors.length > 0">
+                            <p>错误详情：</p>
+                            <ul>
+                                <li v-for="(error, idx) in lossImportResult.errors" :key="idx">{{ error }}</li>
+                            </ul>
+                        </div>
+                    </div>
+                    <div class="form-actions">
+                        <button type="button" @click="showLossImport = false" class="btn btn-secondary">关闭</button>
+                        <button type="button" @click="downloadLossTemplate" class="btn btn-secondary">下载模板</button>
+                        <button @click="doLossImport" :disabled="!lossImportFile" class="btn btn-primary">导入</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="assets/admin.js"></script>
+</body>
+</html>

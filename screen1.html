@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>产教融合数据展示大屏</title>
+    <script src="assets/auth-check.js"></script>
+    <link rel="stylesheet" href="assets/style.css" />
+  </head>
+  <body>
+    <div class="dashboard">
+      <header class="header">
+        <h1 class="title">产教融合数据展示大屏</h1>
+        <!-- <p class="subtitle">作业量统计</p> -->
+        <div class="filters">
+          <label><input type="date" id="startDate"></label>
+          <span class="sep">—</span>
+          <label><input type="date" id="endDate"></label>
+          <span class="page-indicator" id="pageIndicator">1 / 2</span>
+        </div>
+        <button 
+          id="fullscreenBtn" 
+          class="fullscreen-btn" 
+          aria-label="切换全屏显示" 
+          title="全屏显示 (F11)"
+          role="button"
+          tabindex="0">
+          <svg class="fullscreen-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path class="icon-enter" d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+            <path class="icon-exit" d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/>
+          </svg>
+          <span class="fullscreen-text">全屏</span>
+        </button>
+      </header>
+
+      <div class="slides-outer">
+        <div class="slides">
+          <!-- 第一页 -->
+          <div class="slide">
+            <main class="grid grid-top">
+              <!-- 作业作业统计 + 小组作业量排名 -->
+              <section class="card card-donut">
+                <div class="card-head">
+                  <span class="dot"></span>
+                  <h3>整体作业量统计</h3>
+                </div>
+                <div class="donut-wrap">
+                  <div class="donut" data-percent="0">
+                    <div class="center">
+                      <div class="percent">0%</div>
+                      <div class="desc">完成度</div>
+                    </div>
+                  </div>
+                  <ul class="donut-meta">
+                    <li>
+                      <span class="meta-title">当前完成</span>
+                      <span class="meta-value">—</span>
+                    </li>
+                    <li>
+                      <span class="meta-title">目标</span>
+                      <span class="meta-value">—</span>
+                    </li>
+                  </ul>
+                </div>
+                <div class="donut-legend">
+                  <span class="legend green">已完成</span>
+                  <span class="legend gray">未完成</span>
+                </div>
+              </section>
+
+              <section class="card card-bars">
+                <div class="card-head">
+                  <span class="icon team"></span>
+                  <h3>小组作业量排名</h3>
+                </div>
+                <!-- 分组柱状图：每组两根柱（完成/目标），与全局布局一致 -->
+                <div class="bar-chart grouped" data-max="450" role="img" aria-label="小组作业量对比">
+                  <div class="x-grid"></div>
+                  <div class="axis-y"><span>450</span><span>300</span><span>150</span><span>0</span></div>
+                </div>
+              </section>
+            </main>
+
+            <section class="grid grid-groups">
+              <!-- 四个小组卡片 -->
+              <!-- 由脚本填充小组卡片 -->
+            </section>
+          </div>
+
+          <!-- 第二页 -->
+          <div class="slide">
+            <section class="grid grid-bottom">
+              <!-- 作业量TOP 3 -->
+              <article class="card top3">
+                <div class="card-head">
+                  <span class="icon trophy"></span>
+                  <h3>作业量 TOP 3</h3>
+                </div>
+                <ul class="top-list"></ul>
+              </article>
+
+              <!-- 人员作业量及目标完成度 -->
+              <article class="card people-bars">
+                <div class="card-head">
+                  <span class="icon trend"></span>
+                  <h3>人员作业量及目标完成度</h3>
+                </div>
+                <div class="scroll"></div>
+              </article>
+            </section>
+
+            <section class="card rank-grid">
+              <div class="card-head">
+                <h3>人员积分排行</h3>
+              </div>
+              <div class="cells"></div>
+            </section>
+
+            <footer class="footer">© 产教融合数据展示大屏</footer>
+            <script src="assets/slides.js"></script>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="assets/app.js"></script>
+  </body>
+  </html>

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>管理员登录</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/admin.css">
+    <style>
+        .login-container { max-width: 420px; margin: 80px auto; padding: 24px; border-radius: 12px; background: #fff; box-shadow: 0 6px 20px rgba(0,0,0,0.08); box-sizing: border-box; }
+        .login-title { text-align: center; margin-bottom: 20px; color: #0b1e2d; }
+        .login-form label { display:block; margin: 12px 0 6px; color:#333; }
+        .login-form input { width: 100%; padding: 10px 12px; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; }
+        .login-actions { margin-top: 16px; display:flex; gap: 10px; }
+        @media (max-width: 480px) {
+            .login-container { margin: 40px 20px; padding: 20px; max-width: none; }
+            .login-actions { flex-direction: column; }
+            .login-actions .btn { width: 100%; }
+        }
+        .btn { padding: 10px 14px; border-radius: 8px; cursor: pointer; }
+        .btn-primary { background:#2d6cdf; color:#fff; border:none; }
+        .btn-secondary { background:#eee; color:#333; border:1px solid #ddd; }
+        .message { margin-top: 12px; padding: 10px; border-radius:8px; }
+        .message.error { background:#ffecec; color:#d93025; }
+        .message.success { background:#e6f4ea; color:#137333; }
+    </style>
+    <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+</head>
+<body>
+    <div class="login-container">
+        <h1 class="login-title">管理后台登录</h1>
+        <div id="msg" class="message" style="display:none"></div>
+        <div class="login-form">
+            <label for="username">用户名</label>
+            <input id="username" type="text" placeholder="输入管理员用户名" autocomplete="username" />
+
+            <label for="password">密码</label>
+            <input id="password" type="password" placeholder="输入密码" autocomplete="current-password" />
+
+            <div class="login-actions">
+                <button class="btn btn-primary" id="loginBtn">登录</button>
+                <button class="btn btn-secondary" id="resetBtn">重置</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 动态获取后端API地址，支持外部网络访问
+        // 如果当前页面就是从后端服务器访问的，则使用相同的协议和主机
+        const currentHost = window.location.host;
+        const currentProtocol = window.location.protocol;
+        // 如果端口是1111或者没有端口，直接使用当前地址；否则明确使用1111端口
+        if (currentHost.includes(':1111') || !currentHost.includes(':')) {
+            axios.defaults.baseURL = `${currentProtocol}//${currentHost.split(':')[0]}:1111`;
+        } else {
+            axios.defaults.baseURL = `${currentProtocol}//${currentHost}`;
+        }
+        axios.defaults.withCredentials = true;
+
+        const msgEl = document.getElementById('msg');
+        function showMsg(text, type='error') {
+            msgEl.textContent = text;
+            msgEl.className = `message ${type}`;
+            msgEl.style.display = 'block';
+        }
+
+        async function doLogin() {
+            const username = document.getElementById('username').value.trim();
+            const password = document.getElementById('password').value.trim();
+            if (!username || !password) {
+                showMsg('请输入用户名和密码');
+                return;
+            }
+            try {
+                const res = await axios.post('/api/auth/login', { username, password });
+                if (res.data && res.data.success) {
+                    showMsg('登录成功，正在跳转…', 'success');
+                    // 检查是否有返回地址参数
+                    const urlParams = new URLSearchParams(window.location.search);
+                    const returnUrl = urlParams.get('return');
+                    setTimeout(() => { 
+                        window.location.href = returnUrl || '/index.html'; 
+                    }, 500);
+                } else {
+                    showMsg(res.data?.message || '登录失败');
+                }
+            } catch (err) {
+                const msg = err.response?.data?.message || err.message || '登录失败';
+                showMsg(msg);
+            }
+        }
+
+        // 事件绑定
+        document.getElementById('loginBtn').addEventListener('click', doLogin);
+        document.getElementById('resetBtn').addEventListener('click', () => {
+            document.getElementById('username').value = '';
+            document.getElementById('password').value = '';
+            msgEl.style.display = 'none';
+        });
+        document.getElementById('password').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') doLogin();
+        });
+
+        // 已登录则直接跳转管理页
+        (async () => {
+            try {
+                const me = await axios.get('/api/auth/me');
+                if (me.data && me.data.success) {
+                    window.location.href = '/index.html';
+                }
+            } catch (e) { /* 未登录则停留在登录页 */ }
+        })();
+    </script>
+</body>
+</html>

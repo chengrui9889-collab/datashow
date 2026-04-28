@@ -1,0 +1,62 @@
+:root{
+  --bg: #0e1b2b;
+  --bg-dark: #0b1623;
+  --panel: #142338;
+  --text: #e6f4ff;
+  --muted: #9bb4c9;
+  --primary: #22b6ff;
+  --accent: #6cf3d5;
+}
+
+body{
+  background: var(--bg);
+  color: var(--text);
+}
+
+.panel{
+  background: var(--panel);
+  border-radius: 16px;
+  padding: 20px;
+  box-shadow: 0 0 0 1px rgba(255,255,255,0.04), 0 10px 30px rgba(0,0,0,0.35);
+  transition: all .2s ease;
+}
+
+.title{
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 600;
+  margin-bottom: 10px;
+  display: flex; align-items: center; gap: 8px;
+}
+
+.row{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.grid-4{ display: grid; grid-template-columns: repeat(4,1fr); gap: 16px; }
+.grid-2{ display: grid; grid-template-columns: repeat(2,1fr); gap: 16px; }
+.grid-3{ display: grid; grid-template-columns: repeat(3,1fr); gap: 16px; }
+
+.progress-bar{ height: 6px; background:#0a1928; border-radius: 6px; overflow:hidden }
+.progress-bar > span{ display:block; height:100%; background:linear-gradient(90deg,var(--primary),var(--accent)); }
+
+/* TOP3 样式，贴近截图展示 */
+.top3-list{ display:flex; flex-direction:column; gap:12px; }
+.top3-item{ display:flex; align-items:center; gap:12px; padding:12px; border-radius:12px; background: rgba(255,255,255,0.02); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.04); }
+.rank-badge{ font-size:18px; width:24px; text-align:center }
+.avatar{ width:40px; height:40px; border-radius:50%; background: radial-gradient(70% 70% at 30% 30%, #2a3f5f 0%, #0f1e33 100%); box-shadow: inset 0 0 0 2px rgba(255,255,255,0.06); overflow:hidden }
+.info{ display:flex; flex-direction:column; }
+.info .name{ font-weight:600; color: var(--text); }
+.info .group{ font-size:12px; color: var(--muted); }
+.metric{ margin-left:auto; text-align:right; }
+.metric .value{ color: var(--primary); font-size:20px; font-weight:700; }
+.metric .unit{ display:block; font-size:12px; color: var(--muted); margin-top:4px; }
+
+/* 交互细节与滚动条 */
+.panel:hover{ box-shadow: 0 0 0 1px rgba(255,255,255,0.06), 0 16px 40px rgba(0,0,0,0.45); transform: translateY(-1px); }
+::-webkit-scrollbar{ width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb{ background: rgba(255,255,255,0.12); border-radius: 8px; }
+::-webkit-scrollbar-track{ background: transparent; }
+
+/* 顶部导航样式优化，与设计的高亮风格对齐 */
+.ant-menu-dark.ant-menu-horizontal{ background: transparent; border-bottom: 1px solid rgba(255,255,255,0.06); }
+.ant-menu-dark.ant-menu-horizontal > .ant-menu-item{ color: var(--muted); }
+.ant-menu-dark.ant-menu-horizontal > .ant-menu-item:hover{ color: var(--text); }
+.ant-menu-dark.ant-menu-horizontal > .ant-menu-item-selected{ color: var(--text); border-bottom: 2px solid var(--primary); }
